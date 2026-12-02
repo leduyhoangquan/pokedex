@@ -27,7 +27,7 @@ const bcall = (m, ...a) => new Promise(r => { if (!bridge) return r(null); try {
 
 const mem = new Map();
 function cached(key, loader) {
-  key = 'v4:' + key;
+  key = 'v5:' + key;
   if (mem.has(key)) return mem.get(key);
   const p = (async () => {
     const s = await bcall('cacheGet', key);
@@ -43,7 +43,7 @@ function cached(key, loader) {
 let active = 0;
 const waiters = [];
 async function gate(fn) {
-  while (active >= 12) await new Promise(r => waiters.push(r));
+  while (active >= 16) await new Promise(r => waiters.push(r));
   active++;
   try { return await fn(); } finally { active--; waiters.shift()?.(); }
 }
@@ -66,8 +66,7 @@ const getPokemon = id => cached('p:' + id, async () => {
   return { id: d.id, name: d.name, height: d.height, weight: d.weight,
     types: d.types.map(t => t.type.name),
     abilities: d.abilities.map(a => ({ name: a.ability.name, hidden: a.is_hidden })),
-    stats: d.stats.map(s => ({ name: s.stat.name, value: s.base_stat })),
-    img: d.sprites.other?.['official-artwork']?.front_default || d.sprites.front_default };
+    stats: d.stats.map(s => ({ name: s.stat.name, value: s.base_stat })) };
 });
 const getSpecies = id => cached('s:' + id, async () => {
   const d = await getJSON(`${API}/pokemon-species/${id}`);
@@ -80,11 +79,25 @@ const getStatName = name => cached('st:' + name, async () => {
   const d = await getJSON(`${API}/stat/${name}`);
   return d.names.find(n => n.language.name === 'en')?.name || nice(name);
 });
+let imgTpl = null;
+const getImgTpl = () => cached('imgtpl', async () => {
+  const d = await getJSON(`${API}/pokemon/1`);
+  const mk = u => u && u.replace(/\/1\.png$/, '/{id}.png');
+  return { thumb: mk(d.sprites.front_default), art: mk(d.sprites.other?.['official-artwork']?.front_default) };
+});
+const artUrl = id => (imgTpl.art || imgTpl.thumb).replace('{id}', id);
+const thumbUrl = id => (imgTpl.thumb || imgTpl.art).replace('{id}', id);
 const getChain = url => cached('c:' + url, async () => (await getJSON(url)).chain);
 const getAbilityInfo = name => cached('a:' + name, async () => {
   const d = await getJSON(`${API}/ability/${name}`);
-  const e = d.effect_entries.find(x => x.language.name === 'en');
-  return { effect: e ? e.short_effect : 'No description available.', ids: d.pokemon.map(p => idOf(p.pokemon.url)).filter(i => i <= maxId) };
+  const en = list => list.filter(x => x.language.name === 'en');
+  const flavor = en(d.flavor_text_entries).pop();
+  const effect = en(d.effect_entries)[0];
+  return {
+    title: en(d.names)[0]?.name || nice(name),
+    text: flavor ? flavor.flavor_text : effect ? effect.short_effect : 'No description available.',
+    ids: d.pokemon.map(p => idOf(p.pokemon.url)).filter(i => i <= maxId)
+  };
 });
 
 let names = [];
@@ -92,10 +105,12 @@ const typesOf = {};
 const chart = {};
 
 async function loadIndex() {
-  const [species, typeList] = await Promise.all([
+  const [species, typeList, tpl] = await Promise.all([
     cached('species', async () => (await getJSON(`${API}/pokemon-species?limit=100000`)).results.map(r => [idOf(r.url), r.name])),
-    cached('typelist', async () => (await getJSON(`${API}/type?limit=100000`)).results.map(r => r.name))
+    cached('typelist', async () => (await getJSON(`${API}/type?limit=100000`)).results.map(r => r.name)),
+    getImgTpl()
   ]);
+  imgTpl = tpl;
   names = [];
   for (const [id, n] of species) names[id - 1] = n;
   maxId = names.length;
@@ -121,18 +136,20 @@ async function loadIndex() {
   document.head.appendChild(style);
 }
 
-let scanPromise = null, onScan = null, statCeil = 1, cuts = null;
+let scanPromise = null, statCeil = 1, cuts = null, scanActive = 0, scanBoost = false;
 const sizes = new Map();
 function scanAll() {
   scanPromise ||= (async () => {
     const all = Array.from({ length: maxId }, (_, i) => i + 1);
-    await pool(all, 4, async id => {
+    await pool(all, 6, async id => {
+      while (!scanBoost && active - scanActive > 0) await sleep(200);
+      scanActive++;
       try {
         const p = await getPokemon(id);
         sizes.set(id, [p.height, p.weight]);
         statCeil = Math.max(statCeil, ...p.stats.map(s => s.value));
-      } catch {}
-    }, (d, n) => onScan && onScan(d, n));
+      } catch {} finally { scanActive--; }
+    });
     const cut = k => {
       const a = [...sizes.values()].map(v => v[k]).sort((x, y) => x - y);
       return [a[Math.floor(a.length / 3)], a[Math.floor(a.length * 2 / 3)]];
@@ -155,6 +172,20 @@ function weakness(types) {
   return res;
 }
 
+const skelCards = n => Array.from({ length: n }, (_, i) => `<div class="card sk" style="--d:${i * 30}ms"><div class="card-img skel"></div><div class="skel" style="height:10px;width:40%;margin:9px 0 7px"></div><div class="skel" style="height:15px;width:75%;margin-bottom:7px"></div><div class="skel" style="height:15px;width:55%"></div></div>`).join('');
+function showSkeleton(n = 24) { $('#empty').classList.add('hidden'); $('#grid').innerHTML = skelCards(n); }
+const detailSkeleton = () => `
+  <div class="skel" style="height:32px;width:240px;margin:20px auto 16px"></div>
+  <div class="d-grid">
+    <div><div class="skel" style="aspect-ratio:1"></div><div class="skel" style="height:170px;margin-top:14px"></div></div>
+    <div>
+      <div class="skel" style="height:13px;margin-bottom:8px"></div><div class="skel" style="height:13px;margin-bottom:8px"></div><div class="skel" style="height:13px;width:70%;margin-bottom:16px"></div>
+      <div class="skel" style="height:150px;margin-bottom:18px"></div>
+      <div class="skel" style="height:18px;width:90px;margin-bottom:8px"></div><div class="skel" style="height:23px;width:170px;margin-bottom:16px"></div>
+      <div class="skel" style="height:18px;width:110px;margin-bottom:8px"></div><div class="skel" style="height:23px;width:260px"></div>
+    </div>
+  </div>`;
+
 let toastTimer;
 function toast(msg) {
   const t = $('#toast'); t.textContent = msg; t.classList.add('show');
@@ -164,17 +195,7 @@ function setInfo(html, busy = false, flash = true) {
   const b = $('#info-box'); b.innerHTML = html; b.classList.toggle('hidden', !html); b.classList.toggle('busy', busy);
   if (flash) { b.classList.remove('flash'); void b.offsetWidth; b.classList.add('flash'); }
 }
-const imgHtml = (id, big = false) => `<img data-id="${id}" alt="" ${big ? '' : 'loading="lazy"'}>`;
-function hydrate(root) {
-  $$('img[data-id]:not([data-h])', root).forEach(img => {
-    img.dataset.h = 1;
-    getPokemon(+img.dataset.id).then(p => {
-      if (!p.img) return;
-      img.onload = () => img.classList.add('ld');
-      img.src = p.img;
-    }).catch(() => {});
-  });
-}
+const imgHtml = id => `<img src="${artUrl(id)}" alt="" loading="lazy" onload="this.classList.add('ld');this.parentElement.classList.add('done')" onerror="this.onerror=null;this.src='${thumbUrl(id)}'">`;
 
 const sel = { t: new Set(), w: new Set(), h: new Set(), wt: new Set() };
 let filtered = [], rendered = 0, searchToken = 0, abilityListLoaded = false;
@@ -255,12 +276,14 @@ async function runSearch() {
     const ab = $('#ability').value;
     if (ab) {
       setInfo('Filtering by ability…', true, false);
+      showSkeleton(12);
       const info = await getAbilityInfo(ab); if (token !== searchToken) return;
       const set = new Set(info.ids); ids = ids.filter(i => set.has(i));
     }
     if (sel.h.size || sel.wt.size) {
-      setInfo(`Measuring height &amp; weight…<div class="bar"><i id="bar"></i></div>`, true, false);
-      onScan = (d, n) => { const b = $('#bar'); if (b) b.style.width = (d / n * 100) + '%'; };
+      setInfo(`Measuring height &amp; weight…`, true, false);
+      showSkeleton(12);
+      scanBoost = true;
       await scanAll();
       if (token !== searchToken) return;
       ids = ids.filter(id => {
@@ -297,7 +320,6 @@ function appendCards() {
       <div class="badges">${(typesOf[id] || []).map(t => badge(t)).join('')}</div>
     </a>`).join(''));
   rendered += slice.length;
-  hydrate($('#grid'));
   requestAnimationFrame(rewatch);
 }
 let io = null;
@@ -308,6 +330,30 @@ function setupInfiniteScroll() {
 }
 
 let detailToken = 0;
+function closeAbility() {
+  $$('.ab-panel:not(.leaving)').forEach(p => { p.classList.add('leaving'); setTimeout(() => p.remove(), 220); });
+}
+async function openAbility(box, name, label) {
+  $$('.ab-panel', box).forEach(p => p.remove());
+  const panel = document.createElement('div');
+  panel.className = 'ab-panel';
+  panel.innerHTML = `<span class="ab-label">Ability Info</span>
+    <button class="ab-close"><svg viewBox="0 0 12 12" width="12" height="12"><path d="M1 1l10 10M11 1L1 11" stroke="#fff" stroke-width="2.2" stroke-linecap="round"/></svg> Close</button>
+    <h3>${esc(label)}</h3><div class="ab-sk"><div class="skel"></div><div class="skel"></div></div>`;
+  box.appendChild(panel);
+  $('.ab-close', panel).addEventListener('click', closeAbility);
+  let text;
+  try {
+    const a = await getAbilityInfo(name);
+    if (!panel.isConnected) return;
+    $('h3', panel).textContent = a.title;
+    text = cleanText(a.text);
+  } catch { text = 'Could not load the ability description.'; }
+  if (!panel.isConnected) return;
+  const p = document.createElement('p');
+  p.textContent = text;
+  $('.ab-sk', panel).replaceWith(p);
+}
 const verColor = v => { let h = 0; for (const c of v) h = (h * 31 + c.charCodeAt(0)) % 360; return `hsl(${h} 62% 52%)`; };
 const cleanText = s => s.replace(/[\f\n\r]+/g, ' ').replace(/\s+/g, ' ').trim();
 
@@ -335,8 +381,7 @@ async function showDetail(id) {
   id = Math.min(maxId, Math.max(1, id));
   const token = ++detailToken;
   const view = $('#view-detail');
-  view.innerHTML = `<div class="skel" style="height:34px;margin:18px auto;width:260px"></div>
-    <div class="d-grid"><div class="skel" style="aspect-ratio:1"></div><div class="skel" style="height:360px"></div></div>`;
+  view.innerHTML = detailSkeleton();
   switchView('detail');
   try {
     const [p, sp] = await Promise.all([getPokemon(id), getSpecies(id)]);
@@ -377,11 +422,15 @@ async function showDetail(id) {
           <div class="versions"><span>Versions:</span>${showVers.map((v, i) =>
             `<button class="ver ${i ? '' : 'on'}" data-i="${i}" title="${esc(nice(v.v))}" style="background:${verColor(v.v)}"></button>`).join('')}</div>
           <dl class="info-blue">
+            <div class="icol">
             <div><dt>Height</dt><dd>${(p.height / 10).toFixed(1)} m (${feet}′${String(inch).padStart(2, '0')}″)</dd></div>
-            <div><dt>Category</dt><dd>${esc(sp.genus)}</dd></div>
             <div><dt>Weight</dt><dd>${kg.toFixed(1)} kg (${lbs} lbs)</dd></div>
-            <div><dt>Abilities</dt><dd>${p.abilities.map(a => `<span class="chip ${a.hidden ? 'hid' : ''}" data-a="${a.name}" title="Click for description${a.hidden ? ' (hidden ability)' : ''}">${esc(nice(a.name))}</span>`).join('')}</dd></div>
             <div><dt>Gender</dt><dd>${gender}</dd></div>
+            </div>
+            <div class="icol">
+            <div><dt>Category</dt><dd>${esc(sp.genus)}</dd></div>
+            <div><dt>Abilities</dt><dd>${p.abilities.map(a => `<span class="chip ${a.hidden ? 'hid' : ''}" data-a="${a.name}" title="${a.hidden ? 'Hidden ability' : 'Ability info'}">${esc(nice(a.name))}</span>`).join('')}</dd></div>
+            </div>
           </dl>
           <div class="sec-h">Type</div>
           <div class="badges">${p.types.map(t => linkBadge('t', t)).join('')}</div>
@@ -389,11 +438,10 @@ async function showDetail(id) {
           <div class="badges">${Object.keys(w).map(t => linkBadge('w', t, w[t] === 4 ? '<sup>×4</sup>' : '')).join('') || '<span>None</span>'}</div>
         </div>
       </div>
-      <section class="evo"><div><h2>Evolution</h2><div class="evo-tree" id="evo-tree"><div class="skel" style="width:300px;height:110px"></div></div></div></section>
+      <section class="evo"><div><h2>Evolution</h2><div class="evo-tree" id="evo-tree"><div class="evo-sk"><i class="skel"></i><b class="skel"></b><i class="skel"></i><b class="skel"></b><i class="skel"></i></div></div></div></section>
       <a class="back" href="#/">← Back to list</a>`;
     view.classList.remove('enter'); void view.offsetWidth; view.classList.add('enter');
     statCeil = Math.max(statCeil, ...p.stats.map(s => s.value));
-    hydrate(view);
     requestAnimationFrame(() => requestAnimationFrame(() => fillSegs(view)));
     scanPromise?.then(() => token === detailToken && fillSegs(view));
 
@@ -406,17 +454,15 @@ async function showDetail(id) {
     $('.d-right', view).addEventListener('click', e => {
       const b = e.target.closest('.badge.link'); if (b) filterByType(b.dataset.k, b.dataset.t);
     });
-    $('.info-blue', view).addEventListener('click', async e => {
-      const c = e.target.closest('.chip'); if (!c) return;
-      toast(`${c.textContent}: loading…`);
-      try { const a = await getAbilityInfo(c.dataset.a); toast(`${c.textContent}: ${a.effect}`); } catch { toast('Could not load the ability description.'); }
+    $('.info-blue', view).addEventListener('click', e => {
+      const c = e.target.closest('.chip');
+      if (c) openAbility($('.info-blue', view), c.dataset.a, c.textContent);
     });
 
     const chain = await chainP; if (token !== detailToken) return;
     const tree = $('#evo-tree');
     tree.innerHTML = chain.evolves_to.length ? evoHtml(chain, id)
       : `<div class="evo-none">This Pokémon does not evolve.<br><br><div class="evo-tree">${evoHtml(chain, id)}</div></div>`;
-    hydrate(tree);
   } catch (e) {
     console.log(e);
     if (token !== detailToken) return;
@@ -439,19 +485,36 @@ function route() {
   m ? showDetail(+m[1]) : switchView('home');
 }
 
+function showFatal() {
+  setInfo('', false, false);
+  const l = $('#loader');
+  l.classList.remove('done');
+  l.classList.add('failed');
+  $('#loader-text').textContent = 'Could not reach PokeAPI. Check your connection.';
+  $('#retry').hidden = false;
+}
+let routed = false;
+async function boot() {
+  const l = $('#loader'), panel = $('.search-panel');
+  l.classList.remove('done', 'failed');
+  $('#loader-text').textContent = '';
+  $('#retry').hidden = true;
+  panel.classList.add('loading');
+  showSkeleton();
+  setInfo('Loading Pokédex data…', true, false);
+  try { await loadIndex(); buildAdvanced(); }
+  catch (e) { console.log(e); panel.classList.remove('loading'); return showFatal(); }
+  panel.classList.remove('loading');
+  await runSearch();
+  if (!routed) { window.addEventListener('hashchange', route); routed = true; }
+  route();
+  l.classList.add('done');
+  setTimeout(() => scanAll().catch(() => {}), 3000);
+}
 (async function main() {
   await initBridge();
+  document.addEventListener('keydown', e => { if (e.key === 'Escape') closeAbility(); });
   setupInfiniteScroll();
-  try {
-    await loadIndex();
-    buildAdvanced();
-  } catch (e) {
-    $('#loader-text').textContent = 'Could not reach PokeAPI. Check your connection and restart the app.';
-    console.log(e); return;
-  }
-  await runSearch();
-  window.addEventListener('hashchange', route);
-  $('#loader').classList.add('done');
-  route();
-  scanAll().catch(() => {});
+  $('#retry').addEventListener('click', boot);
+  boot();
 })();
