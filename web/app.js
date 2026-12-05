@@ -9,6 +9,9 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
 const pad = n => String(n).padStart(4, '0');
 const nice = s => s.split('-').map(w => w ? w[0].toUpperCase() + w.slice(1) : w).join(' ');
 const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const cleanText = s => s.replace(/\s+/g, ' ').trim();
+const verColor = v => { let h = 0; for (const c of v) h = (h * 31 + c.charCodeAt(0)) % 360; return `hsl(${h} 62% 52%)`; };
+const collator = new Intl.Collator();
 const idOf = url => +url.match(/\/(\d+)\/?$/)[1];
 const typeLabel = {};
 const tl = t => typeLabel[t] || nice(t);
@@ -53,12 +56,10 @@ async function getJSON(url, retries = 3) {
     catch (e) { if (i >= retries) throw e; await sleep(400 * (i + 1)); }
   }
 }
-async function pool(items, limit, fn, onProgress) {
-  let i = 0, done = 0;
-  const workers = Array.from({ length: Math.min(limit, items.length) }, async () => {
-    while (i < items.length) { const idx = i++; await fn(items[idx], idx); onProgress && onProgress(++done, items.length); }
-  });
-  await Promise.all(workers);
+async function pool(items, limit, fn) {
+  let i = 0;
+  const worker = async () => { while (i < items.length) await fn(items[i++]); };
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker));
 }
 
 const getPokemon = id => cached('p:' + id, async () => {
@@ -131,9 +132,9 @@ async function loadIndex() {
     t.none.forEach(a => chart[a] && (chart[a][t.name] = 0));
   }
   for (const id in tmp) typesOf[id] = tmp[id].sort((a, b) => a[0] - b[0]).map(x => x[1]);
-  const style = document.createElement('style');
+  let style = $('#type-style');
+  if (!style) { style = document.createElement('style'); style.id = 'type-style'; document.head.appendChild(style); }
   style.textContent = TYPES.map((t, i) => `.t-${t}{background:hsl(${Math.round(i * 137.508) % 360} 55% 46%)}`).join('\n');
-  document.head.appendChild(style);
 }
 
 let scanPromise = null, statCeil = 1, cuts = null, scanActive = 0, scanBoost = false;
@@ -166,24 +167,30 @@ function fillSegs(root) {
     $$('.seg', c).forEach((s, i) => s.classList.toggle('f', i < n));
   });
 }
+const weakMemo = new Map();
 function weakness(types) {
-  const res = {};
-  for (const a of TYPES) { let m = 1; for (const d of types) m *= (chart[a][d] ?? 1); if (m > 1) res[a] = m; }
-  return res;
+  const key = types.join();
+  if (!weakMemo.has(key)) {
+    const res = {};
+    for (const a of TYPES) {
+      const m = types.reduce((acc, d) => acc * (chart[a][d] ?? 1), 1);
+      if (m > 1) res[a] = m;
+    }
+    weakMemo.set(key, res);
+  }
+  return weakMemo.get(key);
 }
 
-const skelCards = n => Array.from({ length: n }, (_, i) => `<div class="card sk" style="--d:${i * 30}ms"><div class="card-img skel"></div><div class="skel" style="height:10px;width:40%;margin:9px 0 7px"></div><div class="skel" style="height:15px;width:75%;margin-bottom:7px"></div><div class="skel" style="height:15px;width:55%"></div></div>`).join('');
+const sk = (h, w = '100%', mb = 0) => `<div class="skel" style="height:${h}px;width:${w};margin-bottom:${mb}px"></div>`;
+const skelCards = n => Array.from({ length: n }, (_, i) =>
+  `<div class="card sk" style="--d:${i * 30}ms"><div class="card-img skel"></div>${sk(10, '40%', 7).replace('style="', 'style="margin-top:9px;')}${sk(15, '75%', 7)}${sk(15, '55%')}</div>`).join('');
 function showSkeleton(n = 24) { $('#empty').classList.add('hidden'); $('#grid').innerHTML = skelCards(n); }
 const detailSkeleton = () => `
-  <div class="skel" style="height:32px;width:240px;margin:20px auto 16px"></div>
+  <div style="margin:20px auto 16px;width:240px">${sk(32)}</div>
   <div class="d-grid">
-    <div><div class="skel" style="aspect-ratio:1"></div><div class="skel" style="height:170px;margin-top:14px"></div></div>
-    <div>
-      <div class="skel" style="height:13px;margin-bottom:8px"></div><div class="skel" style="height:13px;margin-bottom:8px"></div><div class="skel" style="height:13px;width:70%;margin-bottom:16px"></div>
-      <div class="skel" style="height:150px;margin-bottom:18px"></div>
-      <div class="skel" style="height:18px;width:90px;margin-bottom:8px"></div><div class="skel" style="height:23px;width:170px;margin-bottom:16px"></div>
-      <div class="skel" style="height:18px;width:110px;margin-bottom:8px"></div><div class="skel" style="height:23px;width:260px"></div>
-    </div>
+    <div><div class="skel" style="aspect-ratio:1"></div><div style="margin-top:14px">${sk(170)}</div></div>
+    <div>${sk(13, '100%', 8)}${sk(13, '100%', 8)}${sk(13, '70%', 16)}${sk(150, '100%', 18)}
+      ${sk(18, '90px', 8)}${sk(23, '170px', 16)}${sk(18, '110px', 8)}${sk(23, '260px')}</div>
   </div>`;
 
 let toastTimer;
@@ -281,7 +288,7 @@ async function runSearch() {
       const set = new Set(info.ids); ids = ids.filter(i => set.has(i));
     }
     if (sel.h.size || sel.wt.size) {
-      setInfo(`Measuring height &amp; weight…`, true, false);
+      setInfo('Measuring height &amp; weight…', true, false);
       showSkeleton(12);
       scanBoost = true;
       await scanAll();
@@ -294,15 +301,14 @@ async function runSearch() {
       });
     }
   } catch (e) {
-    if (e === 'cancel') return;
     toast('PokeAPI request failed. Check your connection and try again.'); return;
   }
   if (token !== searchToken) return;
 
   const s = $('#sort').value;
   if (s === 'desc') ids.sort((a, b) => b - a);
-  else if (s === 'az') ids.sort((a, b) => names[a - 1].localeCompare(names[b - 1]));
-  else if (s === 'za') ids.sort((a, b) => names[b - 1].localeCompare(names[a - 1]));
+  else if (s === 'az') ids.sort((a, b) => collator.compare(names[a - 1], names[b - 1]));
+  else if (s === 'za') ids.sort((a, b) => collator.compare(names[b - 1], names[a - 1]));
   filtered = ids; rendered = 0;
   $('#grid').innerHTML = '';
   $('#empty').classList.toggle('hidden', ids.length > 0);
@@ -329,7 +335,16 @@ function setupInfiniteScroll() {
   io.observe($('#sentinel'));
 }
 
-let detailToken = 0;
+let detailToken = 0, detailVers = [];
+function onDetailClick(e) {
+  const ver = e.target.closest('.ver'), link = e.target.closest('.badge.link'), chip = e.target.closest('.chip');
+  if (ver) {
+    $$('.ver').forEach(x => x.classList.toggle('on', x === ver));
+    const d = $('#desc'); d.classList.add('swap');
+    setTimeout(() => { d.textContent = cleanText(detailVers[+ver.dataset.i].t); d.classList.remove('swap'); }, 220);
+  } else if (link) filterByType(link.dataset.k, link.dataset.t);
+  else if (chip) openAbility($('.info-blue'), chip.dataset.a, chip.textContent);
+}
 function closeAbility() {
   $$('.ab-panel:not(.leaving)').forEach(p => { p.classList.add('leaving'); setTimeout(() => p.remove(), 220); });
 }
@@ -354,8 +369,6 @@ async function openAbility(box, name, label) {
   p.textContent = text;
   $('.ab-sk', panel).replaceWith(p);
 }
-const verColor = v => { let h = 0; for (const c of v) h = (h * 31 + c.charCodeAt(0)) % 360; return `hsl(${h} 62% 52%)`; };
-const cleanText = s => s.replace(/[\f\n\r]+/g, ' ').replace(/\s+/g, ' ').trim();
 
 function evoLabel(ds) {
   if (!ds || !ds.length) return '';
@@ -369,7 +382,7 @@ function evoLabel(ds) {
 function evoHtml(node, cur, depth = 0) {
   const id = idOf(node.species.url);
   const me = `<a class="evo-node ${id === cur ? 'cur' : ''}" href="#/pokemon/${id}" style="--d:${depth * 180}ms">
-      <div class="pic">${imgHtml(id, true)}</div>
+      <div class="pic">${imgHtml(id)}</div>
       <b>${esc(nice(node.species.name))} <small>#${pad(id)}</small></b>
       <div class="badges">${(typesOf[id] || []).map(t => badge(t)).join('')}</div></a>`;
   const kids = node.evolves_to.map(k =>
@@ -388,7 +401,6 @@ async function showDetail(id) {
     const chainP = getChain(sp.chain);
     const statLabels = await Promise.all(p.stats.map(s => getStatName(s.name).catch(() => nice(s.name))));
     if (token !== detailToken) return;
-    if (token !== detailToken) return;
 
     const prev = id === 1 ? maxId : id - 1, next = id === maxId ? 1 : id + 1;
     const ft = p.height / 10 / 0.3048, feet = Math.floor(ft), inch = Math.round((ft - feet) * 12);
@@ -399,8 +411,9 @@ async function showDetail(id) {
     const w = weakness(p.types);
 
     const seen = new Set(), vers = [];
-    for (const f of [...sp.flavors].reverse()) if (!seen.has(f.v)) { seen.add(f.v); vers.push(f); }
-    vers.reverse(); const showVers = vers.slice(-8).reverse();
+    for (let i = sp.flavors.length - 1; i >= 0; i--) { const f = sp.flavors[i]; if (!seen.has(f.v)) { seen.add(f.v); vers.push(f); } }
+    const showVers = vers.slice(0, 8);
+    detailVers = showVers;
 
     view.innerHTML = `
       <div class="pn-nav">
@@ -410,7 +423,7 @@ async function showDetail(id) {
       <h1 class="d-title">${esc(nice(p.name))} <span>#${pad(p.id)}</span></h1>
       <div class="d-grid">
         <div class="d-left">
-          <div class="d-img">${imgHtml(id, true)}</div>
+          <div class="d-img">${imgHtml(id)}</div>
           <div class="stats-box"><h4>Stats</h4><div class="stat-cols">
             ${p.stats.map(({ value: v }, i) => `<div class="stat-col" data-v="${v}"><div class="segs">${
               Array.from({ length: 15 }, (_, s) => `<i class="seg" style="--s:${s}"></i>`).join('')}</div>
@@ -444,20 +457,6 @@ async function showDetail(id) {
     statCeil = Math.max(statCeil, ...p.stats.map(s => s.value));
     requestAnimationFrame(() => requestAnimationFrame(() => fillSegs(view)));
     scanPromise?.then(() => token === detailToken && fillSegs(view));
-
-    $('.versions', view).addEventListener('click', e => {
-      const b = e.target.closest('.ver'); if (!b) return;
-      $$('.ver', view).forEach(x => x.classList.toggle('on', x === b));
-      const d = $('#desc'); d.classList.add('swap');
-      setTimeout(() => { d.textContent = cleanText(showVers[+b.dataset.i].t); d.classList.remove('swap'); }, 220);
-    });
-    $('.d-right', view).addEventListener('click', e => {
-      const b = e.target.closest('.badge.link'); if (b) filterByType(b.dataset.k, b.dataset.t);
-    });
-    $('.info-blue', view).addEventListener('click', e => {
-      const c = e.target.closest('.chip');
-      if (c) openAbility($('.info-blue', view), c.dataset.a, c.textContent);
-    });
 
     const chain = await chainP; if (token !== detailToken) return;
     const tree = $('#evo-tree');
@@ -511,10 +510,11 @@ async function boot() {
   l.classList.add('done');
   setTimeout(() => scanAll().catch(() => {}), 3000);
 }
-(async function main() {
+(async () => {
   await initBridge();
   document.addEventListener('keydown', e => { if (e.key === 'Escape') closeAbility(); });
   setupInfiniteScroll();
+  $('#view-detail').addEventListener('click', onDetailClick);
   $('#retry').addEventListener('click', boot);
   boot();
 })();

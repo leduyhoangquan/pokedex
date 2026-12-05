@@ -5,7 +5,7 @@ import threading
 from pathlib import Path
 
 from PyQt6.QtCore import QFile, QIODevice, QObject, QUrl, pyqtSlot
-from PyQt6.QtGui import QColor, QGuiApplication
+from PyQt6.QtGui import QColor
 from PyQt6.QtWebChannel import QWebChannel
 from PyQt6.QtWebEngineCore import QWebEnginePage, QWebEngineScript, QWebEngineSettings
 from PyQt6.QtWebEngineWidgets import QWebEngineView
@@ -38,22 +38,12 @@ class Bridge(QObject):
             self._db.execute("INSERT OR REPLACE INTO cache (k, v) VALUES (?, ?)", (key, value))
             self._db.commit()
 
-    @pyqtSlot()
-    def cacheClear(self) -> None:
-        with self._lock:
-            self._db.execute("DELETE FROM cache")
-            self._db.commit()
-
     def shutdown(self) -> None:
         with self._lock:
             self._db.execute("DELETE FROM cache")
             self._db.commit()
             self._db.execute("VACUUM")
             self._db.close()
-
-    @pyqtSlot(str)
-    def copyText(self, text: str) -> None:
-        QGuiApplication.clipboard().setText(text)
 
 
 class Page(QWebEnginePage):
@@ -74,7 +64,6 @@ class Window(QMainWindow):
 
         s = self.page_.settings()
         s.setAttribute(QWebEngineSettings.WebAttribute.LocalContentCanAccessRemoteUrls, True)
-        s.setAttribute(QWebEngineSettings.WebAttribute.JavascriptEnabled, True)
 
         self.bridge = Bridge(self)
         self.channel = QWebChannel(self.page_)
@@ -90,13 +79,12 @@ class Window(QMainWindow):
         super().closeEvent(event)
 
     def _load_ui(self):
-        base = WEB
-        html = (base / "index.html").read_text(encoding="utf-8")
-        css = (base / "style.css").read_text(encoding="utf-8")
-        js = (base / "app.js").read_text(encoding="utf-8")
+        html = (WEB / "index.html").read_text(encoding="utf-8")
+        css = (WEB / "style.css").read_text(encoding="utf-8")
+        js = (WEB / "app.js").read_text(encoding="utf-8")
         html = html.replace('<link rel="stylesheet" href="style.css">', f"<style>\n{css}\n</style>")
         html = html.replace('<script src="app.js"></script>', f"<script>\n{js}\n</script>")
-        self.view.setHtml(html, QUrl.fromLocalFile(str(base) + "/"))
+        self.view.setHtml(html, QUrl.fromLocalFile(str(WEB) + "/"))
 
     def _inject_webchannel_js(self):
         f = QFile(":/qtwebchannel/qwebchannel.js")
@@ -109,7 +97,6 @@ class Window(QMainWindow):
         script.setSourceCode(src)
         script.setInjectionPoint(QWebEngineScript.InjectionPoint.DocumentCreation)
         script.setWorldId(QWebEngineScript.ScriptWorldId.MainWorld)
-        script.setRunsOnSubFrames(False)
         self.page_.scripts().insert(script)
 
 
